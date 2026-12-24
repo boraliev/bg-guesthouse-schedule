@@ -62,7 +62,16 @@
   .dayNum { font-size:18px; font-weight:700; line-height:1.1; }
   .guest { font-size:11px; line-height:1.15; overflow:hidden; max-height:26px; }
 
-  #voiceStatus { min-height:24px; font-weight:700; color:var(--accent); }
+  /* По-видим статус на гласа — работи и когато TTS е ням */
+  #voiceStatus {
+    min-height: 32px;
+    font-weight: 700;
+    color: var(--accent);
+    font-size: 22px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #eef4ff;
+  }
 
   /* Хоризонтално разположение: бутони | календар | стаи + детайли */
   .calendar-layout {
@@ -1223,7 +1232,7 @@ function renderKbd() {
   document.getElementById("kbdLayoutBtn").disabled = kbdMode === "numbers";
 }
 
-/* ---------- ГЛАС (Web Speech API) ---------- */
+/* ---------- ГЛАС (Web Speech API) — поправки за Firefox ---------- */
 
 function getSpeechRecognitionConstructor() {
   return window.SpeechRecognition || window.webkitSpeechRecognition || null;
@@ -1235,54 +1244,121 @@ let voiceSession = 0;
 
 function voiceSupported() { return !!SpeechRec; }
 
+/* Проверява дали браузърът има български TTS глас.
+   Firefox често няма — тогава speak() е ням. */
+function hasBulgarianVoice() {
+  if (!window.speechSynthesis) return false;
+  try {
+    const voices = speechSynthesis.getVoices() || [];
+    return voices.some(v => v.lang && v.lang.toLowerCase().startsWith("bg"));
+  } catch (e) { return false; }
+}
+
 function stopVoice() {
   voiceSession++;
-  if (window.speechSynthesis) speechSynthesis.cancel();
-  if (currentRec) { try { currentRec.stop(); } catch (e) {} currentRec = null; }
+  if (window.speechSynthesis) {
+    try { speechSynthesis.cancel(); } catch (e) {}
+  }
+  if (currentRec) {
+    try { currentRec.abort(); } catch (e) {}
+    currentRec = null;
+  }
 }
 
 function speak(text) {
+  /* Винаги показвай подканата на екрана, дори когато TTS е ням. */
+  setStatus(text);
+
   return new Promise(resolve => {
     if (!window.speechSynthesis) { resolve(); return; }
+
     let done = false;
     const finish = () => { if (!done) { done = true; resolve(); } };
+
+    /* Ако няма български глас — пропусни TTS и изчакай кратко,
+       за да може потребителят да прочете текста на екрана. */
+    if (!hasBulgarianVoice()) {
+      setTimeout(finish, Math.max(1800, text.length * 70));
+      return;
+    }
+
     const u = new SpeechSynthesisUtterance(text);
     u.lang = SPEECH_LANG;
     u.rate = 0.85;
     u.onend = finish;
     u.onerror = finish;
-    speechSynthesis.cancel();
-    speechSynthesis.speak(u);
-    setTimeout(finish, Math.max(3000, text.length * 110 + 2500));
+
+    try { speechSynthesis.cancel(); } catch (e) {}
+
+    /* Малка пауза между cancel() и speak() — Firefox понякога
+       "поглъща" изказването, ако опашката е току-що изчистена. */
+    setTimeout(() => {
+      try {
+        speechSynthesis.resume();
+        speechSynthesis.speak(u);
+      } catch (e) { finish(); }
+    }, 60);
+
+    /* Предпазна мрежа: Firefox понякога не задейства onend/onerror. */
+    setTimeout(finish, Math.max(4000, text.length * 130 + 3000));
   });
 }
 
-function listenOnce() {
+function listenOnce(timeoutMs) {
+  const ms = timeoutMs || 15000; // беше 9000 — дай повече време на възрастен
+
   return new Promise((resolve, reject) => {
     if (!SpeechRec) { reject(new Error("not supported")); return; }
+
     const rec = new SpeechRec();
     rec.lang = SPEECH_LANG;
     rec.interimResults = false;
     rec.maxAlternatives = 1;
     rec.continuous = false;
+
     let done = false;
+    let timer = null;
     currentRec = rec;
-    const timer = setTimeout(() => {
-      if (!done) { done = true; try { rec.stop(); } catch (e) {} reject(new Error("timeout")); }
-    }, 9000);
+
+    const finish = (fn, val) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      if (currentRec === rec) currentRec = null;
+      fn(val);
+    };
+
+    timer = setTimeout(() => {
+      try { rec.abort(); } catch (e) {}
+      finish(reject, new Error("timeout"));
+    }, ms);
+
     rec.onresult = e => {
-      if (done) return; done = true; clearTimeout(timer);
-      resolve(e.results[0][0].transcript);
+      let t = "";
+      try {
+        if (e.results && e.results[0] && e.results[0][0]) {
+          t = e.results[0][0].transcript || "";
+        }
+      } catch (err) { /* ignore */ }
+      finish(resolve, t);
     };
+
     rec.onerror = e => {
-      if (done) return; done = true; clearTimeout(timer);
-      if (e.error === "no-speech" || e.error === "aborted") resolve("");
-      else reject(new Error(e.error));
+      const err = e && e.error ? e.error : "unknown";
+      if (err === "no-speech" || err === "aborted") finish(resolve, "");
+      else finish(reject, new Error(err));
     };
-    rec.onend = () => {
-      if (done) return; done = true; clearTimeout(timer); resolve("");
-    };
-    try { rec.start(); } catch (e) { done = true; clearTimeout(timer); reject(e); }
+
+    /* Firefox понякога приключва без onresult. */
+    rec.onnomatch = () => finish(resolve, "");
+    rec.onend = () => finish(resolve, "");
+
+    try {
+      rec.start();
+    } catch (e) {
+      try { rec.abort(); } catch (x) {}
+      finish(reject, e);
+    }
   });
 }
 
