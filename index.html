@@ -37,12 +37,30 @@
   .roomPick button { flex:1 1 90px; background:#777; margin:0; }
   .roomPick button.active { background:var(--accent); }
 
+  /* Голям надпис на месеца и годината — около два бутона висок */
   .monthLabel {
     text-align: center;
-    font-weight: 700;
-    font-size: 18px;
-    padding: 4px 0;
+    font-weight: 800;
+    font-size: 40px;
+    line-height: 1.05;
+    min-height: 112px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 4px;
+    letter-spacing: 0.5px;
   }
+  .monthLabel .monthName {
+    display: block;
+    text-transform: capitalize;
+  }
+  .monthLabel .yearNum {
+    display: block;
+    font-weight: 700;
+    font-size: 34px;
+  }
+
   .monthNav {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -626,8 +644,12 @@ function renderCalendar() {
   });
 
   const [y, m] = calMonth.split("-").map(Number);
-  document.getElementById("monthLabel").textContent =
-    new Date(y, m - 1, 1).toLocaleDateString(LOCALE, { month: "long", year: "numeric" });
+  const firstOfMonth = new Date(y, m - 1, 1);
+  const monthStr = firstOfMonth.toLocaleDateString(LOCALE, { month: "long" });
+  const yearStr = firstOfMonth.toLocaleDateString(LOCALE, { year: "numeric" });
+  document.getElementById("monthLabel").innerHTML =
+    `<span class="monthName">${esc(monthStr)}</span>` +
+    `<span class="yearNum">${esc(yearStr)}</span>`;
 
   const grid = document.getElementById("calGrid");
   grid.innerHTML = "";
