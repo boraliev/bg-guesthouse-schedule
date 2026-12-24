@@ -476,9 +476,12 @@ function eur(v) {
 
 function covers(r, date) { return r.checkin <= date && date < r.checkout; }
 
-function roomName(id) {
+/* Връща пълното име на стаята с етаж: "Стая 1 (Етаж 1)" */
+function roomFullName(id) {
   const r = rooms.find(x => x.id === id);
-  return r ? r.name : "—";
+  if (!r) return "—";
+  const f = floors.find(x => x.id === r.floorId);
+  return f ? `${r.name} (${f.name})` : r.name;
 }
 
 function esc(s) {
@@ -709,7 +712,7 @@ function renderCalendar() {
   const card = document.createElement("div");
   card.className = "card " + (rs.length ? "occupied" : "free");
 
-  let html = `<strong>${fmt(calSelected)}</strong> — ${esc(roomName(calRoomId))}`;
+  let html = `<strong>${fmt(calSelected)}</strong> — ${esc(roomFullName(calRoomId))}`;
   if (!rs.length) {
     html += `<div>Свободна</div>`;
   } else {
@@ -1384,36 +1387,145 @@ function listenOnce(timeoutMs) {
   });
 }
 
-function matchRoom(text) {
-  if (!text || !rooms.length) return null;
+/* ---------- РАЗПОЗНАВАНЕ НА СТАЯ И ЕТАЖ (глас) ---------- */
+
+const FLOOR_NUM_WORDS = {
+  "един":1, "едно":1, "една":1, "първи":1, "първа":1, "първо":1,
+  "две":2, "два":2, "втори":2, "втора":2, "второ":2,
+  "три":3, "трети":3, "трета":3, "трето":3,
+  "четири":4, "четвърти":4, "четвърта":4,
+  "пет":5, "пети":5, "пета":5,
+  "шест":6, "шести":6, "шеста":6,
+  "седем":7, "седми":7, "седма":7,
+  "осем":8, "осми":8, "осма":8,
+  "девет":9, "девети":9, "девета":9,
+  "десет":10, "десети":10, "десета":10
+};
+
+const ROOM_NUM_WORDS = {
+  "едно":1, "един":1, "една":1, "първа":1, "първи":1, "първо":1,
+  "две":2, "два":2, "втора":2, "втори":2, "второ":2,
+  "три":3, "трета":3, "трети":3, "трето":3,
+  "четири":4, "пет":5, "шест":6, "седем":7, "осем":8, "девет":9, "десет":10
+};
+
+function _nameHasNumber(name, numStr) {
+  return new RegExp("\\b" + numStr + "\\b").test(name);
+}
+
+/* Строго разпознаване на етаж — изисква думата "етаж" в текста.
+   Използва се при първоначалното изречение ("стая 1 на втори етаж"). */
+function matchFloor(text) {
+  if (!text || !floors.length) return null;
   const t = normalizeWord(text);
 
-  const digitMatch = t.match(/\b\d+\b/);
-  if (digitMatch) {
-    for (const r of rooms) if (r.name.includes(digitMatch[0])) return r.id;
+  // Точно име на етаж
+  for (const f of floors) {
+    if (t.includes(" " + f.name.toLowerCase() + " ")) return f.id;
   }
 
-  const numWords = {
-    "едно":1, "един":1, "една":1, "две":2, "два":2, "три":3,
-    "четири":4, "пет":5, "шест":6, "седем":7, "осем":8, "девет":9, "десет":10
-  };
-  for (const [w, n] of Object.entries(numWords)) {
-    if (t.includes(" " + w + " ")) {
-      for (const r of rooms) if (r.name.includes(String(n))) return r.id;
+  // Шаблони "етаж X" или "X етаж"
+  const wordsAlt = "един|едно|една|първи|първа|първо|две|два|втори|втора|второ|три|трети|трета|трето|четири|четвърти|четвърта|пет|пети|пета|шест|шести|шеста|седем|седми|седма|осем|осми|осма|девет|девети|девета|десет|десети|десета|\\d+";
+
+  const m1 = t.match(new RegExp("етаж\\s+(" + wordsAlt + ")"));
+  const m2 = t.match(new RegExp("(" + wordsAlt + ")\\s+етаж"));
+  const m = m1 || m2;
+
+  if (m) {
+    const tok = m[1];
+    let n = parseInt(tok, 10);
+    if (!n) n = FLOOR_NUM_WORDS[tok] || null;
+    if (n) {
+      for (const f of floors) if (_nameHasNumber(f.name, String(n))) return f.id;
     }
   }
 
-  const ordinals = { "първа":1, "първи":1, "втора":2, "втори":2, "трета":3, "трети":3 };
-  for (const [w, n] of Object.entries(ordinals)) {
-    if (t.includes(" " + w + " ")) {
-      for (const r of rooms) if (r.name.includes(String(n))) return r.id;
-    }
-  }
-
-  for (const r of rooms) {
-    if (t.includes(" " + r.name.toLowerCase() + " ")) return r.id;
-  }
   return null;
+}
+
+/* Разпознаване на етаж без изискване за "етаж" — използва се,
+   когато потребителят отговаря на въпроса "На кой етаж?". */
+function matchFloorSimple(text) {
+  if (!text || !floors.length) return null;
+  const t = normalizeWord(text);
+
+  for (const f of floors) {
+    if (t.includes(" " + f.name.toLowerCase() + " ")) return f.id;
+  }
+
+  const dm = t.match(/\b\d+\b/);
+  if (dm) {
+    const n = parseInt(dm[0], 10);
+    for (const f of floors) if (_nameHasNumber(f.name, String(n))) return f.id;
+  }
+
+  for (const [w, n] of Object.entries(FLOOR_NUM_WORDS)) {
+    if (t.includes(" " + w + " ")) {
+      for (const f of floors) if (_nameHasNumber(f.name, String(n))) return f.id;
+    }
+  }
+
+  return null;
+}
+
+/* Връща масив от стаи, съвпадащи с текста.
+   Ако в текста е споменат етаж — филтрира по него.
+   Ако не — връща всички съвпадения (за обработка на двусмислие). */
+function matchRooms(text) {
+  if (!text || !rooms.length) return [];
+  const t = normalizeWord(text);
+
+  const floorId = matchFloor(text);
+  const candidates = [];
+
+  // 1. Точно име на стая
+  for (const r of rooms) {
+    if (t.includes(" " + r.name.toLowerCase() + " ")) candidates.push(r);
+  }
+
+  // 2. Шаблон "стая X"
+  if (!candidates.length) {
+    const m = t.match(new RegExp("стая\\s+(\\d+|" + Object.keys(ROOM_NUM_WORDS).join("|") + ")"));
+    if (m) {
+      const tok = m[1];
+      let n = parseInt(tok, 10);
+      if (!n) n = ROOM_NUM_WORDS[tok] || null;
+      if (n) for (const r of rooms) if (_nameHasNumber(r.name, String(n))) candidates.push(r);
+    }
+  }
+
+  // 3. Шаблон "X стая"
+  if (!candidates.length) {
+    const m = t.match(new RegExp("(\\d+|" + Object.keys(ROOM_NUM_WORDS).join("|") + ")\\s+стая"));
+    if (m) {
+      const tok = m[1];
+      let n = parseInt(tok, 10);
+      if (!n) n = ROOM_NUM_WORDS[tok] || null;
+      if (n) for (const r of rooms) if (_nameHasNumber(r.name, String(n))) candidates.push(r);
+    }
+  }
+
+  // 4. Само число
+  if (!candidates.length) {
+    const m = t.match(/\b\d+\b/);
+    if (m) for (const r of rooms) if (_nameHasNumber(r.name, m[0])) candidates.push(r);
+  }
+
+  // 5. Число с думи
+  if (!candidates.length) {
+    for (const [w, n] of Object.entries(ROOM_NUM_WORDS)) {
+      if (t.includes(" " + w + " ")) {
+        for (const r of rooms) if (_nameHasNumber(r.name, String(n))) candidates.push(r);
+      }
+    }
+  }
+
+  // Ако потребителят е споменал етаж — филтрирай
+  if (floorId && candidates.length) {
+    return candidates.filter(r => r.floorId === floorId);
+  }
+
+  return candidates;
 }
 
 /* ---------- РАЗПОЗНАВАНЕ НА ДАТА ---------- */
@@ -1591,17 +1703,52 @@ async function startVoiceBooking() {
   if (editingId) editingId = null;
 
   try {
+    /* --- СТАЯ (+ етаж при двусмислие) --- */
     await speak("Коя стая?");
     if (cancelled()) return;
     setStatus("Слушам за стая…");
     let text = await listenOnce();
     if (cancelled()) return;
     if (isCancel(text)) { await speak("Отказано."); hideForm(); return; }
-    const roomId = matchRoom(text);
-    if (!roomId) { await speak("Не разбрах стаята. Използвайте формата."); setStatus("Не разбрах стаята."); return; }
-    document.getElementById("room").value = roomId;
-    setStatus("Стая: " + roomName(roomId));
 
+    const matches = matchRooms(text);
+    if (!matches.length) {
+      await speak("Не разбрах стаята. Използвайте формата.");
+      setStatus("Не разбрах стаята.");
+      return;
+    }
+
+    let roomId = null;
+    if (matches.length === 1) {
+      roomId = matches[0].id;
+    } else {
+      /* Същата стая съществува на няколко етажа — питаме за етаж. */
+      await speak("Има няколко стаи с това име. На кой етаж?");
+      if (cancelled()) return;
+      setStatus("Слушам за етаж…");
+      const floorText = await listenOnce();
+      if (cancelled()) return;
+      if (isCancel(floorText)) { await speak("Отказано."); hideForm(); return; }
+
+      const floorId = matchFloorSimple(floorText);
+      if (!floorId) {
+        await speak("Не разбрах етажа. Използвайте формата.");
+        setStatus("Не разбрах етажа.");
+        return;
+      }
+      const filtered = matches.filter(r => r.floorId === floorId);
+      if (!filtered.length) {
+        await speak("Няма такава стая на този етаж. Използвайте формата.");
+        setStatus("Няма такава стая на този етаж.");
+        return;
+      }
+      roomId = filtered[0].id;
+    }
+
+    document.getElementById("room").value = roomId;
+    setStatus("Стая: " + roomFullName(roomId));
+
+    /* --- ГОСТ --- */
     await speak("Как е името на госта?");
     if (cancelled()) return;
     setStatus("Слушам за име…");
@@ -1613,6 +1760,7 @@ async function startVoiceBooking() {
     document.getElementById("guest").value = guest;
     setStatus("Гост: " + guest);
 
+    /* --- НАСТАНЯВАНЕ --- */
     await speak("Дата на настаняване?");
     if (cancelled()) return;
     setStatus("Слушам за дата на настаняване…");
@@ -1624,6 +1772,7 @@ async function startVoiceBooking() {
     document.getElementById("checkin").value = checkin;
     setStatus("Настаняване: " + checkin);
 
+    /* --- ОСВОБОЖДАВАНЕ --- */
     await speak("Дата на освобождаване?");
     if (cancelled()) return;
     setStatus("Слушам за дата на освобождаване…");
@@ -1641,7 +1790,8 @@ async function startVoiceBooking() {
       return;
     }
 
-    const summary = `${roomName(roomId)}, гост ${guest}, настаняване ${humanDate(checkin)}, освобождаване ${humanDate(checkout)}. Правилно ли е?`;
+    /* --- ПОТВЪРЖДЕНИЕ (с етаж) --- */
+    const summary = `${roomFullName(roomId)}, гост ${guest}, настаняване ${humanDate(checkin)}, освобождаване ${humanDate(checkout)}. Правилно ли е?`;
     await speak(summary);
     if (cancelled()) return;
     setStatus("Слушам за потвърждение…");
